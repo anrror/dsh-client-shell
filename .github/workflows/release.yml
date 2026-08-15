@@ -1,0 +1,61 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'          # 推送 v1.0.0 之类标签时触发发布
+  workflow_dispatch:  # 也可在 Actions 页面手动触发
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write   # 允许创建 Release 并上传安装包
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend deps
+        run: npm install
+
+      - name: Build & Upload artifacts to Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # tag 触发用 tag 名；手动触发自动取项目版本号 v__VERSION__
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
+          releaseName: 'DSH 办公助手 v__VERSION__'
+          releaseBody: |
+            ## DSH 办公助手 PC 壳
+
+            基于 **Tauri 2 + Rust + WebView2** 的非侵入式桌面客户端壳，为 DSH（DeepSeek Harness）提供桌面体验。
+
+            ### 🆕 v1.1.0 更新
+            - **自动安装 Node.js**：目标电脑没有 Node.js（或版本过旧 < 22.15）也能开箱即用——壳自动下载便携版 Node v22.23.2 并用它拉起 DSH；系统已有足够新的 Node 则直接使用，跳过安装。
+            - 系统 node 版本检测（≥ 22.15 才用，避免 DSH 依赖的 zstd API 缺失问题）。
+            - 自动下载的 Node/DSH 均装在用户目录私有位置，不污染系统、不装全局依赖。
+
+            ### 安装包
+            - `*-setup.exe`：NSIS 安装向导（推荐）
+            - `*.msi`：适合组策略（GPO）批量部署
+
+            ### 使用
+            安装后启动「DSH 办公助手」：壳自动准备环境（必要时自动安装 Node.js）并拉起 DSH Web 服务、加载界面；
+            关闭壳时自动关闭由它启动的 DSH 进程，不误杀外部实例。
+
+            > 注意：安装包未代码签名，Windows SmartScreen 可能提示"未知发布者"，点击「仍要运行」即可。
+          releaseDraft: false
+          prerelease: false

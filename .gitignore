@@ -1,0 +1,21 @@
+# ── 构建产物 ──────────────────────────────
+/src-tauri/target/
+/src-tauri/gen/schemas/
+*.exe
+*.msi
+
+# ── Node 依赖与缓存 ──────────────────────
+/node_modules/
+/.npm-cache/
+npm-debug.log*
+
+# ── 本机专用 / 密钥类（勿提交）────────────
+# cacert.pem：本机导出的 CA 证书包，仅用于绕开本机 TLS 问题
+cacert.pem
+
+# ── 系统 / 编辑器 ────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

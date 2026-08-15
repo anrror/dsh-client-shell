@@ -1,0 +1,13 @@
+{
+  "name": "dsh-client-shell",
+  "version": "1.1.0",
+  "private": true,
+  "description": "DSH 办公助手 PC 壳（Tauri，独立零入侵）：窗口加载 DSH Web，内置启动命令",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

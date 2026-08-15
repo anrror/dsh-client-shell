@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: http://127.0.0.1:3080; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:3080 http://localhost:3080 ws://127.0.0.1:3080 ws://localhost:3080; frame-src 'self' http://127.0.0.1:3080 http://localhost:3080">
+  <title>DSH 办公助手</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: #0f1115;
+      color: #e6e8ec;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #boot {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 18px;
+      z-index: 10;
+      background: #0f1115;
+    }
+    .logo {
+      width: 72px; height: 72px; border-radius: 18px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 34px; font-weight: 700; color: #fff;
+      box-shadow: 0 8px 30px rgba(59,130,246,.35);
+    }
+    .title { font-size: 20px; font-weight: 600; letter-spacing: .5px; }
+    .status { font-size: 13px; color: #8a93a6; }
+    .spinner {
+      width: 26px; height: 26px;
+      border: 3px solid #2a2f3a; border-top-color: #3b82f6;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #frame {
+      position: fixed; inset: 0; border: 0;
+      width: 100%; height: 100%;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="boot">
+    <div class="logo">助</div>
+    <div class="title">DSH 办公助手</div>
+    <div class="spinner"></div>
+    <div class="status" id="status">正在启动…</div>
+  </div>
+  <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+
+  <script>
+    // DSH 服务地址（与 Rust 侧保持一致）
+    const DSH_URL = 'http://127.0.0.1:3080'
+    const statusEl = document.getElementById('status')
+    const bootEl = document.getElementById('boot')
+    const frameEl = document.getElementById('frame')
+
+    function setStatus(text) { statusEl.textContent = text }
+
+    // 通过 Rust 侧 dsh_status 查询真实状态（比前端 fetch 跨源探测可靠）
+    async function queryStatus() {
+      if (window.__TAURI__ && window.__TAURI__.core) {
+        try {
+          return await window.__TAURI__.core.invoke('dsh_status')
+        } catch (e) {
+          return { up: false, owned: false, error: String(e) }
+        }
+      }
+      // 非 Tauri 环境（如直接浏览器打开预览）：回退到 fetch 探测
+      try {
+        const c = new AbortController()
+        const t = setTimeout(() => c.abort(), 3000)
+        await fetch(DSH_URL + '/', { signal: c.signal, mode: 'no-cors' })
+        clearTimeout(t)
+        return { up: true, owned: false }
+      } catch (e) {
+        return { up: false, owned: false }
+      }
+    }
+
+    let attempts = 0
+
+    // 根据 dsh_status 的阶段字段生成用户提示
+    function phaseText(st) {
+      if (!st) return '正在启动…'
+      if (st.phase === 'installing-node') return '检测到本机未安装 Node.js，正在自动下载安装（约 34MB）…'
+      if (st.phase === 'launching') return '正在启动 DSH 服务…'
+      if (st.phase === 'error') return st.launch_error || '启动失败，请重试'
+      return '正在启动…'
+    }
+
+    async function boot() {
+      const st = await queryStatus()
+      if (st && st.up) {
+        setStatus('连接成功，加载界面…')
+        frameEl.src = DSH_URL
+        frameEl.onload = () => { bootEl.style.display = 'none'; frameEl.style.display = 'block' }
+        return
+      }
+
+      // 未运行：让壳拉起 DSH（必要时自动安装 Node.js），继续轮询等待（最多 ~120 秒）
+      attempts++
+      if (attempts <= 60) {
+        setStatus(phaseText(st) + '（' + attempts + '）')
+        if (window.__TAURI__ && window.__TAURI__.core) {
+          try { await window.__TAURI__.core.invoke('launch_dsh') } catch (e) {}
+        }
+        setTimeout(boot, 2000)
+      } else {
+        setStatus(st && st.launch_error ? st.launch_error : 'DSH 启动超时，请检查网络或稍后重试')
+      }
+    }
+
+    boot()
+  </script>
+</body>
+</html>

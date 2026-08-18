@@ -11,12 +11,14 @@
 //
 // 零入侵原则：本程序不修改任何 DSH 配置、不安装 DSH 包，只是"启动 + 加载 + 展示"。
 
+mod log;
+
 use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, RunEvent, State};
+use tauri::{Emitter, Manager, RunEvent, State};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -58,6 +60,7 @@ impl DshState {
         if let Ok(mut p) = self.phase.lock() {
             *p = phase.to_string();
         }
+        log::log_phase(phase);
     }
 
     fn set_error(&self, err: &str) {
@@ -202,6 +205,7 @@ fn install_bundled_node() -> Result<(), String> {
         }
         if !downloaded {
             let _ = std::fs::remove_file(&zip_path);
+            log::log_error("自动下载 Node.js 失败（所有镜像均不可达）");
             return Err("自动下载 Node.js 失败：请检查网络，或手动安装 Node.js（https://nodejs.org）".to_string());
         }
     }
@@ -215,6 +219,7 @@ fn install_bundled_node() -> Result<(), String> {
             .arg(&dir)
             .status();
         if !matches!(status, Ok(s) if s.success()) {
+            log::log_error("解压 Node.js 失败（tar 命令返回非零）");
             return Err("解压 Node.js 失败".to_string());
         }
     }
@@ -340,7 +345,9 @@ fn ensure_dsh_started(state: &DshState) -> bool {
         }
         Err(e) => {
             state.set_phase("error");
-            state.set_error(&format!("启动 DSH 失败: {}", e));
+            let msg = format!("启动 DSH 失败: {}", e);
+            log::log_error(&msg);
+            state.set_error(&msg);
             false
         }
     }
@@ -356,13 +363,16 @@ fn shutdown_owned_dsh(state: &DshState) {
         let pid = child.id();
         // 杀进程树（npx -> node -> dsh）
         #[cfg(windows)]
-        let _ = Command::new("taskkill")
+        let kill_result = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .spawn();
         #[cfg(not(windows))]
-        let _ = Command::new("kill")
+        let kill_result = Command::new("kill")
             .arg(pid.to_string())
             .spawn();
+        if let Err(e) = kill_result {
+            log::log_error(&format!("关闭 DSH 进程树失败 (pid={}): {}", pid, e));
+        }
     }
     state.owned.store(false, Ordering::SeqCst);
 }
@@ -394,12 +404,63 @@ fn dsh_status(state: State<DshState>) -> serde_json::Value {
     })
 }
 
+// 监控由本壳启动的 DSH 子进程：每 ~1.5s 探活，意外退出时向前端 emit "dsh_died"。
+// 退出条件：子进程被外部清空（None，如托盘 Quit 已 kill），或子进程已退出。
+fn watch_dsh_child(handle: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(1500));
+
+        let dsh_state = handle.state::<DshState>();
+        let mut guard = match dsh_state.child.lock() {
+            Ok(g) => g,
+            Err(_) => continue, // 锁被毒化：本轮跳过
+        };
+
+        match guard.as_mut() {
+            None => break, // 子进程句柄已被外部清空（托盘退出 / 被前端 launch_dsh 顶替），正常退出循环
+            Some(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        let payload = serde_json::json!({
+                            "reason": format!("exit={:?}", status.code()),
+                        });
+                        let _ = handle.emit("dsh_died", payload.clone());
+                        log::log_error(&format!("DSH 子进程异常退出: {}", payload));
+                    } else {
+                        log::log_info(&format!(
+                            "DSH 子进程已退出（code={:?}）",
+                            status.code()
+                        ));
+                    }
+                    *guard = None;
+                    dsh_state.owned.store(false, Ordering::SeqCst);
+                    break;
+                }
+                Ok(None) => { /* 仍在跑，继续 */ }
+                Err(e) => {
+                    log::log_error(&format!("watch_dsh_child try_wait 失败: {}", e));
+                }
+            },
+        }
+    });
+}
+
 fn main() {
     let state = DshState::new();
 
     tauri::Builder::default()
         .manage(state)
         .invoke_handler(tauri::generate_handler![launch_dsh, dsh_status])
+        .on_window_event(|window, event| {
+            // 拦截主窗口关闭按钮：最小化到托盘（而非退出进程）
+            // 仅作用于 "main" 窗口，避免误伤其它潜在窗口
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
         .setup(|app| {
             // 启动壳时自动拉起 DSH（放后台线程，避免 Node.js 下载阻塞窗口显示）
             // AppHandle 可 Clone + Send + 'static，在线程内重新取 State（不逃逸 app 生命周期）
@@ -407,6 +468,10 @@ fn main() {
             std::thread::spawn(move || {
                 let dsh_state = handle.state::<DshState>();
                 let _ = ensure_dsh_started(&dsh_state);
+                // 仅当我们确实拉起了 DSH 时才启动监控线程
+                if dsh_state.owned.load(Ordering::SeqCst) {
+                    watch_dsh_child(handle.clone());
+                }
             });
             // 托盘是增强功能：创建失败不阻塞主程序（远程/受限会话可能拒绝访问系统托盘）
             #[cfg(target_os = "windows")]

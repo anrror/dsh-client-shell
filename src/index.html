@@ -42,6 +42,25 @@
       width: 100%; height: 100%;
       display: none;
     }
+    .err-overlay {
+      position: fixed; inset: 0;
+      display: none; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 18px;
+      z-index: 20;
+      background: #0f1115;
+    }
+    .err-title { font-size: 20px; font-weight: 600; letter-spacing: .5px; }
+    .err-reason { font-size: 13px; color: #8a93a6; max-width: 480px; text-align: center; line-height: 1.6; }
+    .err-btn {
+      margin-top: 8px;
+      padding: 10px 28px;
+      border: 0; border-radius: 8px;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      color: #fff; font-size: 14px; font-weight: 600;
+      cursor: pointer;
+    }
+    .err-btn:hover { opacity: .9; }
   </style>
 </head>
 <body>
@@ -52,13 +71,22 @@
     <div class="status" id="status">正在启动…</div>
   </div>
   <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+  <div id="err" class="err-overlay">
+    <div class="err-title">DSH 服务已退出</div>
+    <div class="err-reason" id="errReason"></div>
+    <button id="retryBtn" class="err-btn">重试</button>
+  </div>
 
   <script>
-    // DSH 服务地址（与 Rust 侧保持一致）
-    const DSH_URL = 'http://127.0.0.1:3080'
+    // DSH 服务地址：启动时从 dsh_status 获取（与 Rust 侧 DSH_URL 保持一致）
+    const DEFAULT_URL = 'http://127.0.0.1:3080'
+    let dshUrl = null
     const statusEl = document.getElementById('status')
     const bootEl = document.getElementById('boot')
     const frameEl = document.getElementById('frame')
+    const errEl = document.getElementById('err')
+    const errReasonEl = document.getElementById('errReason')
+    const retryBtn = document.getElementById('retryBtn')
 
     function setStatus(text) { statusEl.textContent = text }
 
@@ -75,7 +103,7 @@
       try {
         const c = new AbortController()
         const t = setTimeout(() => c.abort(), 3000)
-        await fetch(DSH_URL + '/', { signal: c.signal, mode: 'no-cors' })
+        await fetch((dshUrl || DEFAULT_URL) + '/', { signal: c.signal, mode: 'no-cors' })
         clearTimeout(t)
         return { up: true, owned: false }
       } catch (e) {
@@ -84,6 +112,7 @@
     }
 
     let attempts = 0
+    let pollTimer = null
 
     // 根据 dsh_status 的阶段字段生成用户提示
     function phaseText(st) {
@@ -98,7 +127,7 @@
       const st = await queryStatus()
       if (st && st.up) {
         setStatus('连接成功，加载界面…')
-        frameEl.src = DSH_URL
+        frameEl.src = dshUrl || DEFAULT_URL
         frameEl.onload = () => { bootEl.style.display = 'none'; frameEl.style.display = 'block' }
         return
       }
@@ -110,13 +139,42 @@
         if (window.__TAURI__ && window.__TAURI__.core) {
           try { await window.__TAURI__.core.invoke('launch_dsh') } catch (e) {}
         }
-        setTimeout(boot, 2000)
+        pollTimer = setTimeout(boot, 2000)
       } else {
         setStatus(st && st.launch_error ? st.launch_error : 'DSH 启动超时，请检查网络或稍后重试')
       }
     }
 
-    boot()
+    // DSH 子进程意外退出（Rust 侧 dsh_died 事件）：隐藏 iframe，展示错误覆盖层
+    function showError(reason) {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null }
+      bootEl.style.display = 'none'
+      frameEl.style.display = 'none'
+      errReasonEl.textContent = reason
+      errEl.style.display = 'flex'
+    }
+
+    retryBtn.addEventListener('click', () => {
+      errEl.style.display = 'none'
+      bootEl.style.display = 'flex'
+      attempts = 0
+      boot()
+    })
+
+    // 启动入口：先取 DSH 地址，再注册崩溃监听，最后进入轮询
+    async function init() {
+      const st = await queryStatus()
+      dshUrl = (st && st.url) || DEFAULT_URL
+      if (window.__TAURI__ && window.__TAURI__.event) {
+        window.__TAURI__.event.listen('dsh_died', (e) => {
+          const reason = (e && e.payload && e.payload.reason) ? e.payload.reason : '未知原因'
+          showError(reason)
+        })
+      }
+      boot()
+    }
+
+    init()
   </script>
 </body>
 </html>

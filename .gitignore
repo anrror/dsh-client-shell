@@ -12,10 +12,49 @@ npm-debug.log*
 # ── 本机专用 / 密钥类（勿提交）────────────
 # cacert.pem：本机导出的 CA 证书包，仅用于绕开本机 TLS 问题
 cacert.pem
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+credentials*
+secrets*
+
+# ── 环境变量 / 配置 ──────────────────────
+.env
+.env.*
+*.env
+!.env.example
+
+# ── AI / Dev tooling（本地状态机/计划/会话） ──
+.omo/
+.omo/*
+.ai/
+.ai/*
+.agents/
+.opencode/
+.codex/
+.claude/
+.cursor/
+.copilot/
+.windsurf/
+
+# ── 日志 ──────────────────────────────
+*.log
+logs/
 
 # ── 系统 / 编辑器 ────────────────────────
 .DS_Store
 Thumbs.db
+desktop.ini
 *.swp
+*.swo
+*~
 .idea/
 .vscode/
+*.iml
+*.bak
+*.tmp
+*.temp

@@ -116,6 +116,73 @@ dsh-client-shell.exe
 
 ---
 
+## 🌐 远程访问（Tailscale）
+
+> 让公司电脑启动的 DSH 壳，可在家里手机浏览器访问。**端到端加密**（WireGuard），无 VPS，无需公网 IP。
+
+### 适用场景
+
+- 公司电脑跑 DSH 助手当本地工具
+- 在家、出差、路上想用手机/平板访问同一份 DSH
+- 不想/不能部署公网服务器
+- 接受 Tailscale 在公司电脑后台运行
+
+> ⚠️ **合规提示**：在公司电脑架设任何外网穿透（即使加密）都可能违反公司 IT 政策。请先获得授权再部署。DSH 数据若含机密请勿使用此方案，转用公司官方 VPN。
+
+### 1) PC 端：安装 Tailscale
+
+下载安装：<https://tailscale.com/download/windows>
+
+```powershell
+# 安装后登录（首次）
+tailscale up
+
+# 验证 Tailscale IP（应该形如 100.x.x.x）
+tailscale ip -4
+```
+
+### 2) 手机端：安装 Tailscale
+
+- iOS App Store / Android Google Play 搜索 "Tailscale"
+- 用**同一个账号**登录（Google / Microsoft / GitHub 账号均可）
+
+### 3) 配置壳的环境变量
+
+**方式 A：用户级（推荐）**
+
+```powershell
+# PowerShell（仅当前用户，重启后保留）
+[System.Environment]::SetEnvironmentVariable('DSH_LISTEN_HOST', '0.0.0.0', 'User')
+[System.Environment]::SetEnvironmentVariable('DSH_URL', 'http://127.0.0.1:3080', 'User')
+```
+
+**方式 B：临时（仅当前会话）**
+
+```powershell
+$env:DSH_LISTEN_HOST = '0.0.0.0'
+$env:DSH_URL = 'http://127.0.0.1:3080'
+```
+
+### 4) 启动 + 首次验证
+
+1. 启动「DSH 办公助手」壳
+2. 确认壳正常加载本地界面
+3. 在 PC 浏览器访问 `http://100.x.x.x:3080`（你的 Tailscale IP）
+4. 在手机浏览器（确保 Tailscale 已连接）访问同样的地址
+5. 应该看到 DSH 界面
+
+> 💡 如果手机访问白屏：检查公司防火墙是否阻断 Tailscale（UDP 41641 出站），或检查 DSH 信任列表是否生效（PC 本地浏览器开发者工具查看 `/api` 请求是否 401/403）
+
+### 5) 已知限制
+
+- **Tailscale 重启后 IP 可能变化**：需要重启 DSH 壳以重新生成 `--trusted-host` 参数
+- **首次配置 DSH 信任**：DSH 通过 `--trusted-host` 参数限制跨域 API 调用。壳已自动检测 Tailscale IP 并添加；无需手动配置
+- **公司防火墙**：若阻 UDP 41641，Tailscale 无法连接 → 远程访问失败。需 IT 部门放行或换方案
+- **CSP 已放宽**：iframe 和 API 允许 Tailscale CGNAT 网段（100.64.0.0/10），但仍仅限 `http://` 明文（公司内网场景无需 HTTPS）
+- **Tailscale 未装时**：壳自动跳过 `--trusted-host`，行为与原来一致（仅本地访问）
+
+---
+
 ## 🛠️ 技术实现
 
 ### 整体架构

@@ -26,6 +26,9 @@ use std::os::windows::process::CommandExt;
 // DSH 服务地址与端口
 const DSH_PORT: u16 = 3080;
 const DSH_URL: &str = "http://127.0.0.1:3080";
+// DSH 监听地址（默认仅本机；需要跨设备/局域网/尾网访问时改 0.0.0.0）。
+// 可被环境变量 DSH_LISTEN_HOST 覆盖，参见 resolve_launch_command()。
+const DSH_LISTEN_HOST_DEFAULT: &str = "127.0.0.1";
 
 // 自动安装 Node.js 的配置（便携版 zip，解压即用，无需管理员权限）
 // 版本要求：>= v22.15（DSH 依赖 node:zlib.createZstdDecompress，该 API 于 v22.15 加入）
@@ -231,18 +234,71 @@ fn install_bundled_node() -> Result<(), String> {
     Ok(())
 }
 
+// 探测本机 Tailscale IPv4 地址。
+// 调用 `tailscale ip -4`，取 stdout 中首个非空行（trim 后）。
+// 任何失败（未安装 / 未登录 / 命令报错 / 含奇怪字符）均返回 None —— 永不 panic。
+// 用法：配合 DSH `dsh web` 的 --trusted-host，让尾网（Tailscale）也能命中 /api 的跨源信任链。
+fn detect_tailscale_ip() -> Option<String> {
+    let output = std::process::Command::new("tailscale")
+        .arg("ip")
+        .arg("-4")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
+        .output();
+    if let Ok(out) = output {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                // 简单 IPv4 形状校验：3 个点、无空白字符（Tailscale CGNAT 是 100.64-127.x.x.x）
+                if !trimmed.is_empty()
+                    && trimmed.matches('.').count() == 3
+                    && !trimmed.contains(char::is_whitespace)
+                {
+                    log::log_info(&format!("Tailscale IPv4 detected: {}", trimmed));
+                    return Some(trimmed.to_string());
+                }
+            }
+            log::log_info("tailscale 未返回 IPv4（可能未登录或未启用）");
+        } else {
+            log::log_info("tailscale 返回非零退出，跳过 --trusted-host");
+        }
+    } else {
+        log::log_info("tailscale 未安装或不可执行，跳过 --trusted-host");
+    }
+    None
+}
+
 // 解析本次要执行的启动命令，返回 (可执行文件, 参数)。
 // 系统无 node 时自动下载安装，并把命令替换为内置 node + npx-cli。
 fn resolve_launch_command(state: &DshState) -> Result<(String, Vec<String>), String> {
-    // 用户显式指定了 DSH_LAUNCH_CMD → 尊重之（可能是任意命令或服务器地址）
+    // 用户显式指定了 DSH_LAUNCH_CMD → 尊重之（可能是任意命令或服务器地址），不再追加任何参数
     if std::env::var("DSH_LAUNCH_CMD").is_ok() {
         let (cmd, args) = launch_cmd_args();
         return Ok((cmd, args));
     }
 
+    // 未设置 DSH_LAUNCH_CMD：默认 `npx @deepseek-ai/dsh web`。
+    //   1) 追加 --host <DSH_LISTEN_HOST>（默认 127.0.0.1；要对外暴露改 0.0.0.0）。
+    //   2) 若 Tailscale 已登录，再追加 --trusted-host <tailnet IPv4>：
+    //      DSH 的 /api 有浏览器信任链护栏，未列入 --trusted-host 的跨源请求会被拒；
+    //      加上 tailnet IPv4 后，从 Tailscale 访问 DSH 也能过信任检查。
+    let listen_host =
+        std::env::var("DSH_LISTEN_HOST").unwrap_or_else(|_| DSH_LISTEN_HOST_DEFAULT.to_string());
+    log::log_info(&format!("DSH listen host: {}", listen_host));
+    let tailscale_ip = detect_tailscale_ip();
+    let mut extra_args: Vec<String> = vec!["--host".to_string(), listen_host];
+    if let Some(ip) = tailscale_ip {
+        extra_args.push("--trusted-host".to_string());
+        extra_args.push(ip);
+    }
+
     // 系统已有 node → 直接用系统 npx（无需自动安装）
     if system_node_available() {
-        return Ok(("npx".to_string(), vec!["@deepseek-ai/dsh".to_string(), "web".to_string()]));
+        let mut args = vec!["@deepseek-ai/dsh".to_string(), "web".to_string()];
+        args.extend(extra_args);
+        return Ok(("npx".to_string(), args));
     }
 
     // 系统无 node → 自动下载安装便携版，并用内置 node 跑 npx-cli.js
@@ -254,14 +310,15 @@ fn resolve_launch_command(state: &DshState) -> Result<(String, Vec<String>), Str
     state.set_phase("launching");
 
     match (bundled_node_exe(), bundled_npx_cli()) {
-        (Some(node_exe), Some(npx_cli)) => Ok((
-            node_exe.to_string_lossy().into_owned(),
-            vec![
+        (Some(node_exe), Some(npx_cli)) => {
+            let mut args = vec![
                 npx_cli.to_string_lossy().into_owned(),
                 "@deepseek-ai/dsh".to_string(),
                 "web".to_string(),
-            ],
-        )),
+            ];
+            args.extend(extra_args);
+            Ok((node_exe.to_string_lossy().into_owned(), args))
+        }
         _ => {
             state.set_phase("error");
             Err("Node.js 安装后仍无法定位 npx，请手动安装 Node.js".to_string())
